@@ -3,6 +3,13 @@ import tsconfigPaths from "vite-tsconfig-paths";
 
 export default defineConfig({
   plugins: [tsconfigPaths()],
+  resolve: {
+    // The SDK's build output does not exist when tests run; use its source.
+    alias: {
+      "usesend-js": new URL("../../packages/sdk/index.ts", import.meta.url)
+        .pathname,
+    },
+  },
   test: {
     environment: "node",
     globals: true,

@@ -38,12 +38,14 @@ const envStub = vi.hoisted(() => ({
 
 vi.mock("~/env", () => ({ env: envStub }));
 
-// Send caps must not require touching the DB or cloud-only services -- stub
-// out everything else checkEmailLimit imports so this stays a narrow unit
-// test of the cap logic instead of pulling in the full db/mailer chain.
+const getTeamCached = vi.hoisted(() => vi.fn());
+
+// Send caps only need the cached team -- stub out everything else
+// checkEmailLimit imports so this stays a narrow unit test of the cap logic
+// instead of pulling in the full db/mailer chain.
 vi.mock("~/server/db", () => ({ db: {} }));
 vi.mock("~/server/service/team-service", () => ({
-  TeamService: { getTeamCached: vi.fn(), sendWarningEmail: vi.fn(), maybeNotifyEmailLimitReached: vi.fn() },
+  TeamService: { getTeamCached, sendWarningEmail: vi.fn(), maybeNotifyEmailLimitReached: vi.fn() },
 }));
 vi.mock("~/server/service/usage-service", () => ({
   getThisMonthUsage: vi.fn(),
@@ -56,6 +58,9 @@ describe("LimitService team send caps", () => {
     envStub.NEXT_PUBLIC_IS_CLOUD = false;
     envStub.USESEND_TEAM_DAILY_SEND_LIMIT = 3;
     envStub.USESEND_TEAM_PER_MINUTE_SEND_LIMIT = 2;
+    // The column's default, so these tests also show that default teams keep
+    // the install-wide caps.
+    getTeamCached.mockResolvedValue({ dailyEmailLimit: 10000 });
   });
 
   it("allows sends under both the daily and per-minute cap", async () => {
@@ -131,5 +136,51 @@ describe("LimitService team send caps", () => {
 
     const consumed = await LimitService.checkEmailLimit(1);
     expect(consumed.isLimitReached).toBe(false);
+  });
+
+  // Sends until refused; returns how many were allowed and the reported limit.
+  async function sendUntilBlocked(teamId = 1) {
+    const { LimitService } = await import("~/server/service/limit-service");
+    for (let allowed = 0; allowed < 20; allowed++) {
+      const peek = await LimitService.checkTeamSendCap(teamId);
+      const consumed = await LimitService.consumeTeamSendCap(teamId);
+      // The early check and the final one must agree.
+      expect(peek).toEqual(consumed);
+      if (consumed.isLimitReached) return { allowed, ...consumed };
+    }
+    return { allowed: 20, isLimitReached: false };
+  }
+
+  it.each([
+    { name: "a lower team limit", envCap: 5, teamLimit: 2, expected: 2 },
+    { name: "a lower env cap", envCap: 3, teamLimit: 4, expected: 3 },
+    { name: "the default team limit", envCap: 5, teamLimit: 10000, expected: 5 },
+    { name: "a team limit of 0", envCap: 5, teamLimit: 0, expected: 0 },
+    { name: "a disabled env cap", envCap: -1, teamLimit: 2, expected: 2 },
+  ])(
+    "caps daily sending at $expected with $name",
+    async ({ envCap, teamLimit, expected }) => {
+      envStub.USESEND_TEAM_DAILY_SEND_LIMIT = envCap;
+      envStub.USESEND_TEAM_PER_MINUTE_SEND_LIMIT = 1000;
+      getTeamCached.mockResolvedValue({ dailyEmailLimit: teamLimit });
+
+      await expect(sendUntilBlocked()).resolves.toEqual({
+        allowed: expected,
+        isLimitReached: true,
+        reason: LimitReason.EMAIL_TEAM_DAILY_CAP_REACHED,
+        limit: expected,
+      });
+    },
+  );
+
+  it("applies each team's own limit", async () => {
+    envStub.USESEND_TEAM_DAILY_SEND_LIMIT = 5;
+    envStub.USESEND_TEAM_PER_MINUTE_SEND_LIMIT = 1000;
+    getTeamCached.mockImplementation(async (teamId: number) => ({
+      dailyEmailLimit: teamId === 1 ? 2 : 10000,
+    }));
+
+    expect((await sendUntilBlocked(1)).allowed).toBe(2);
+    expect((await sendUntilBlocked(2)).allowed).toBe(5);
   });
 });

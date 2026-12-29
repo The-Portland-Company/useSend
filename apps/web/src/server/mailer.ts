@@ -94,10 +94,12 @@ export async function sendMail(
     logger.info("Sending email using self hosted");
     /* 
       Self hosted so checking if we can send using one of the available domain
-      Assuming self hosted will have only one team
+      Uses the oldest team, so adding a team never changes who these are sent from
       TODO: fix this
      */
-    const team = await db.team.findFirst({});
+    const team = await db.team.findFirst({
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
     if (!team) {
       logger.error("No team found");
       return;

@@ -6,6 +6,7 @@ import {
   teamProcedure,
   teamAdminProcedure,
 } from "~/server/api/trpc";
+import { readActiveTeamId } from "~/server/service/active-team";
 import { TeamService } from "~/server/service/team-service";
 
 export const teamRouter = createTRPCRouter({
@@ -16,7 +17,11 @@ export const teamRouter = createTRPCRouter({
     }),
 
   getTeams: protectedProcedure.query(async ({ ctx }) => {
-    return TeamService.getUserTeams(ctx.session.user.id);
+    // The active team comes first; the dashboard treats teams[0] as current.
+    return TeamService.getUserTeams(
+      ctx.session.user.id,
+      readActiveTeamId(ctx.headers),
+    );
   }),
 
   getTeamUsers: teamProcedure.query(async ({ ctx }) => {
