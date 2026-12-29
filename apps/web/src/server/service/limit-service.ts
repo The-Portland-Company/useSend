@@ -48,6 +48,19 @@ type SendCapResult = {
   limit?: number;
 };
 
+/**
+ * A team's hard daily cap: the smaller of the install-wide cap and the team's
+ * own limit. A negative value means that side sets no cap; -1 means neither does.
+ */
+async function teamDailySendLimit(teamId: number): Promise<number> {
+  const team = await TeamService.getTeamCached(teamId);
+  const limits = [
+    env.USESEND_TEAM_DAILY_SEND_LIMIT,
+    team.dailyEmailLimit,
+  ].filter((limit) => limit >= 0);
+  return limits.length > 0 ? Math.min(...limits) : -1;
+}
+
 function sendCapKeys(teamId: number) {
   return {
     dayKey: `send-cap:day:${teamId}:${dayBucket()}`,
@@ -176,7 +189,7 @@ export class LimitService {
    * before an email is queued. Enforced regardless of NEXT_PUBLIC_IS_CLOUD.
    */
   static async checkTeamSendCap(teamId: number): Promise<SendCapResult> {
-    const dailyLimit = env.USESEND_TEAM_DAILY_SEND_LIMIT;
+    const dailyLimit = await teamDailySendLimit(teamId);
     const perMinuteLimit = env.USESEND_TEAM_PER_MINUTE_SEND_LIMIT;
     const { dayKey, minKey } = sendCapKeys(teamId);
 
@@ -212,7 +225,7 @@ export class LimitService {
    * sends are counted the same way. Enforced regardless of NEXT_PUBLIC_IS_CLOUD.
    */
   static async consumeTeamSendCap(teamId: number): Promise<SendCapResult> {
-    const dailyLimit = env.USESEND_TEAM_DAILY_SEND_LIMIT;
+    const dailyLimit = await teamDailySendLimit(teamId);
     const perMinuteLimit = env.USESEND_TEAM_PER_MINUTE_SEND_LIMIT;
     const { dayKey, minKey } = sendCapKeys(teamId);
 

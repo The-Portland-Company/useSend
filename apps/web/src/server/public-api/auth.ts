@@ -3,6 +3,7 @@ import { createRemoteJWKSet, jwtVerify, JWTPayload } from "jose";
 import { db } from "../db";
 import { UnsendApiError } from "./api-error";
 import { getTeamAndApiKey } from "../service/api-service";
+import { getActiveTeamUser, getTeamUserForOrg } from "../service/active-team";
 import { env } from "~/env";
 import { logger } from "../logger/log";
 
@@ -51,6 +52,7 @@ export function requiredScopeForRequest(c: Context): string {
 interface TpcTokenClaims extends JWTPayload {
   scope?: string;
   scopes?: string[];
+  orgs?: { id?: string }[];
 }
 
 // A useSend opaque API key always looks like `us_<clientId>_<token>`.
@@ -88,11 +90,20 @@ function getTokenScopes(claims: TpcTokenClaims): Set<string> {
 }
 
 /**
+ * The organization a token is limited to. TPC Auth has no separate claim for
+ * this: a limited token carries exactly one entry in `orgs`.
+ */
+function getTokenOrgId(claims: TpcTokenClaims): string | null {
+  if (!Array.isArray(claims.orgs) || claims.orgs.length !== 1) return null;
+  const id = claims.orgs[0]?.id;
+  return typeof id === "string" && id ? id : null;
+}
+
+/**
  * Verifies a TPC-issued JWT access token and resolves it to a useSend team,
  * the same way TPC Auth's OIDC login resolves a person to a team: `sub` ->
  * `User.tpcSub` -> that user's team (see `User.tpcSub` in schema.prisma and
- * `teamProcedure` in server/api/trpc.ts, which does the same lookup for the
- * dashboard session).
+ * service/active-team.ts, which also picks the team for the dashboard session).
  */
 async function getTeamFromTpcToken(token: string, requiredScope: string) {
   if (!env.AUTH_TPC_ISSUER || !env.AUTH_TPC_RESOURCE) {
@@ -143,10 +154,10 @@ async function getTeamFromTpcToken(token: string, requiredScope: string) {
     });
   }
 
-  const teamUser = await db.teamUser.findFirst({
-    where: { userId: user.id },
-    include: { team: true },
-  });
+  const orgId = getTokenOrgId(payload);
+  const teamUser = orgId
+    ? await getTeamUserForOrg(user.id, orgId)
+    : await getActiveTeamUser(user.id);
 
   if (!teamUser) {
     throw new UnsendApiError({
@@ -173,8 +184,7 @@ async function getTeamFromTpcToken(token: string, requiredScope: string) {
     // since this app keeps its existing jose-based verification path.
     tpcAuth: {
       sub,
-      // This app has no org claim on its own tokens today (single-team
-      // membership is resolved via User.tpcSub -> TeamUser above); the
+      // The token's org only picks the team above. The
       // SUPER_ADMIN_SUB check in hono.ts is done directly against `sub`
       // rather than an org role, so an empty orgs list is correct here.
       orgs: [],

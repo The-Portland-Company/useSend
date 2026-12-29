@@ -15,6 +15,13 @@ import { renderUsageWarningEmail } from "../email-templates/UsageWarningEmail";
 
 const TEAM_CACHE_TTL_SECONDS = 120; // 2 minutes
 
+/**
+ * PostgreSQL advisory-lock namespace for provisioning, combined with the org
+ * id. Team.tpcOrgId has no unique constraint, so this lock is what stops two
+ * equal calls from each creating a team. Released when the transaction ends.
+ */
+const PROVISION_TEAM_LOCK_ID = 1431520591;
+
 export class TeamService {
   private static cacheKey(teamId: number) {
     return redisKey(`team:${teamId}`);
@@ -98,6 +105,51 @@ export class TeamService {
   }
 
   /**
+   * Creates the team for a TPC Auth organization with an existing user as its
+   * admin, or returns the organization's team unchanged when it has one.
+   * Returns null when no user has signed in with `ownerSub`.
+   */
+  static async provisionTeam(input: {
+    tpcOrgId: string;
+    name: string;
+    ownerSub: string;
+    dailyEmailLimit: number;
+  }): Promise<{ team: Team; created: boolean } | null> {
+    const { tpcOrgId, name, ownerSub, dailyEmailLimit } = input;
+
+    return db.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${tpcOrgId}, ${PROVISION_TEAM_LOCK_ID}::bigint))`;
+
+      const existing = await tx.team.findFirst({
+        where: { tpcOrgId },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      });
+      if (existing) return { team: existing, created: false };
+
+      const account = await tx.account.findUnique({
+        where: {
+          provider_providerAccountId: {
+            provider: "tpc",
+            providerAccountId: ownerSub,
+          },
+        },
+        select: { userId: true },
+      });
+      if (!account) return null;
+
+      const team = await tx.team.create({
+        data: {
+          name,
+          tpcOrgId,
+          dailyEmailLimit,
+          teamUsers: { create: { userId: account.userId, role: "ADMIN" } },
+        },
+      });
+      return { team, created: true };
+    });
+  }
+
+  /**
    * Update a team and refresh the cache.
    * Returns the full Prisma Team object.
    */
@@ -110,8 +162,12 @@ export class TeamService {
     return updated;
   }
 
-  static async getUserTeams(userId: number) {
-    return db.team.findMany({
+  /** A person's teams, oldest first, with `activeTeamId` moved to the front. */
+  static async getUserTeams(
+    userId: number,
+    activeTeamId: number | null = null,
+  ) {
+    const teams = await db.team.findMany({
       where: {
         teamUsers: {
           some: {
@@ -126,7 +182,13 @@ export class TeamService {
           },
         },
       },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
+
+    return [
+      ...teams.filter((team) => team.id === activeTeamId),
+      ...teams.filter((team) => team.id !== activeTeamId),
+    ];
   }
 
   static async getTeamUsers(teamId: number) {

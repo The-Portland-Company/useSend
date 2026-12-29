@@ -56,8 +56,12 @@ export const env = createEnv({
     // credentials above. Optional so self-hosted/dev builds run without it
     // (lockdown checks fail open, revocation poll simply doesn't start).
     TPC_LOCKDOWN_CREDENTIAL: z.string().optional(),
+    // Bearer token for the internal POST /api/provision/team endpoint. Unset
+    // (default) keeps the endpoint off: it answers 503.
+    USESEND_PROVISION_TOKEN: z.string().optional(),
     // Hard per-team email send caps, enforced regardless of NEXT_PUBLIC_IS_CLOUD
-    // (self-hosted installs included). Set to -1 to disable a cap.
+    // (self-hosted installs included). Set to -1 to disable a cap. A team's own
+    // dailyEmailLimit still applies when it is lower than the daily cap.
     USESEND_TEAM_DAILY_SEND_LIMIT: z.coerce.number().int().default(2000),
     USESEND_TEAM_PER_MINUTE_SEND_LIMIT: z.coerce.number().int().default(60),
     AWS_SES_ENDPOINT: z.string().optional(),
@@ -139,6 +143,7 @@ export const env = createEnv({
     AUTH_TPC_SECRET: process.env.AUTH_TPC_SECRET,
     AUTH_TPC_RESOURCE: process.env.AUTH_TPC_RESOURCE,
     TPC_LOCKDOWN_CREDENTIAL: process.env.TPC_LOCKDOWN_CREDENTIAL,
+    USESEND_PROVISION_TOKEN: process.env.USESEND_PROVISION_TOKEN,
     USESEND_TEAM_DAILY_SEND_LIMIT: process.env.USESEND_TEAM_DAILY_SEND_LIMIT,
     USESEND_TEAM_PER_MINUTE_SEND_LIMIT:
       process.env.USESEND_TEAM_PER_MINUTE_SEND_LIMIT,

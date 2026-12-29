@@ -7,7 +7,7 @@ const RESOURCE = "https://emailmarketing.example.com";
 
 const mockDb = vi.hoisted(() => ({
   user: { findUnique: vi.fn() },
-  teamUser: { findFirst: vi.fn() },
+  teamUser: { findFirst: vi.fn(), findMany: vi.fn() },
   apiKey: { update: vi.fn(() => Promise.resolve()) },
 }));
 
@@ -61,6 +61,7 @@ describe("getTeamFromToken (TPC JWT + API key)", () => {
 
     mockDb.user.findUnique.mockReset();
     mockDb.teamUser.findFirst.mockReset();
+    mockDb.teamUser.findMany.mockReset();
     mockGetTeamAndApiKey.mockReset();
   });
 
@@ -227,6 +228,66 @@ describe("getTeamFromToken (TPC JWT + API key)", () => {
     await expect(getTeamFromToken(c)).rejects.toMatchObject({
       code: "FORBIDDEN",
       status: 403,
+    });
+  });
+
+  describe("choosing the team", () => {
+    const oldest = { teamId: 1, team: { id: 1, tpcOrgId: null } };
+    const linked = { teamId: 2, team: { id: 2, tpcOrgId: "org-2" } };
+
+    async function resolveTeam(orgs: unknown, teamUsers: unknown[]) {
+      const token = await signToken({
+        sub: "tpc-user-1",
+        scope: "usesend:write",
+        orgs,
+      });
+      mockDb.user.findUnique.mockResolvedValue({ id: 1, tpcSub: "tpc-user-1" });
+      mockDb.teamUser.findMany.mockResolvedValue(teamUsers);
+      mockDb.teamUser.findFirst.mockResolvedValue(teamUsers[0] ?? null);
+
+      const { getTeamFromToken } = await import("~/server/public-api/auth");
+      return getTeamFromToken({
+        req: {
+          // A browser cookie must never pick the team of an API call.
+          header: (name: string) =>
+            name === "Authorization"
+              ? `Bearer ${token}`
+              : "usesend-active-team=2",
+          method: "POST",
+          path: "/api/v1/emails",
+        },
+      } as any);
+    }
+
+    it("resolves a token limited to one organization to its team", async () => {
+      const team = await resolveTeam([{ id: "org-2" }], [oldest, linked]);
+      expect(team.id).toBe(2);
+    });
+
+    it("uses the oldest unlinked team when the organization has none", async () => {
+      const team = await resolveTeam([{ id: "org-9" }], [linked, oldest]);
+      expect(team.id).toBe(1);
+    });
+
+    it("never uses a team linked to a different organization", async () => {
+      const other = { teamId: 3, team: { id: 3, tpcOrgId: "org-3" } };
+      await expect(
+        resolveTeam([{ id: "org-9" }], [linked, other]),
+      ).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+    });
+
+    it.each([
+      ["several organizations", [{ id: "org-1" }, { id: "org-2" }]],
+      ["no organizations", undefined],
+      ["a malformed organization", [null]],
+    ])("uses the oldest team for a token with %s", async (_label, orgs) => {
+      const team = await resolveTeam(orgs, [oldest, linked]);
+      expect(team.id).toBe(1);
+    });
+
+    it("keeps a one-team user on their team whatever the token's organization", async () => {
+      const team = await resolveTeam([{ id: "org-9" }], [linked]);
+      expect(team.id).toBe(2);
     });
   });
 

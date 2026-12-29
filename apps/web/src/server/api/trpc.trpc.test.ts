@@ -41,11 +41,14 @@ const testRouter = createTRPCRouter({
 
 const createCaller = createCallerFactory(testRouter);
 
-function getContext(session: Record<string, unknown> | null) {
+function getContext(
+  session: Record<string, unknown> | null,
+  cookie?: string,
+) {
   return {
     db: mockDb,
     session,
-    headers: new Headers(),
+    headers: new Headers(cookie ? { cookie } : {}),
   } as any;
 }
 
@@ -97,6 +100,41 @@ describe("tRPC middleware procedures", () => {
     );
 
     await expect(caller.teamPing()).resolves.toEqual({ teamId: 10 });
+  });
+
+  it("uses the cookie's team, with the role held in that team", async () => {
+    mockDb.teamUser.findFirst.mockImplementation(async ({ where }) =>
+      where.teamId === 20
+        ? { teamId: 20, userId: 1, role: "MEMBER", team: { id: 20 } }
+        : { teamId: 10, userId: 1, role: "ADMIN", team: { id: 10 } },
+    );
+
+    const caller = createCaller(
+      getContext({ user: baseUser }, "usesend-active-team=20"),
+    );
+
+    await expect(caller.teamPing()).resolves.toEqual({ teamId: 20 });
+    // Being an admin of the other team must not carry over.
+    await expect(caller.teamAdminPing()).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+  });
+
+  it("ignores a cookie naming a team the user is not a member of", async () => {
+    mockDb.teamUser.findFirst.mockImplementation(async ({ where }) =>
+      where.teamId === undefined
+        ? { teamId: 10, userId: 1, role: "ADMIN", team: { id: 10 } }
+        : null,
+    );
+
+    const caller = createCaller(
+      getContext({ user: baseUser }, "usesend-active-team=99"),
+    );
+
+    await expect(caller.teamPing()).resolves.toEqual({ teamId: 10 });
+    expect(mockDb.teamUser.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: 1, teamId: 99 } }),
+    );
   });
 
   it("blocks team admin procedure for non-admin team users", async () => {
